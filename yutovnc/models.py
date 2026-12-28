@@ -12,6 +12,7 @@ class Host:
     port: int = 5900
     group: str = "Default"
     password_enc: str = ""          # DPAPI encrypted base64 string
+    mac_address: str = ""           # Normalized MAC (AA:BB:CC:DD:EE:FF)
     view_only: bool = False
     fullscreen: bool = False
     scaling: str = "auto"           # "auto", "fit", "100%", "none"
@@ -28,6 +29,8 @@ class Host:
     @classmethod
     def from_row(cls, row) -> "Host":
         """Construct Host from SQLite sqlite3.Row object."""
+        keys = row.keys() if hasattr(row, "keys") else ()
+        mac = row["mac_address"] if "mac_address" in keys else ""
         return cls(
             id=row["id"],
             alias=row["alias"],
@@ -35,6 +38,7 @@ class Host:
             port=row["port"],
             group=row["group_name"],
             password_enc=row["password_enc"] or "",
+            mac_address=mac or "",
             view_only=bool(row["view_only"]),
             fullscreen=bool(row["fullscreen"]),
             scaling=row["scaling"] or "auto",

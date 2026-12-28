@@ -40,6 +40,7 @@ hidden_imports = [
     'yutovnc.monitor',
     'yutovnc.vnc_launcher',
     'yutovnc.scanner',
+    'yutovnc.arp_utils',
     'yutovnc.exporter',
     'yutovnc.theme',
     'yutovnc.paths',

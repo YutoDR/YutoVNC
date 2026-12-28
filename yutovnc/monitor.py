@@ -115,6 +115,19 @@ class StatusMonitor:
         with self._lock:
             return self.statuses.get(host_id)
 
+    def mark_host_online(self, host_id: int, latency_ms: float = 0.0):
+        """Immediately record a host as online and notify registered UI callbacks."""
+        if not host_id:
+            return
+        st = HostStatus(
+            host_id=host_id,
+            online=True,
+            latency_ms=round(float(latency_ms), 1),
+            last_checked=datetime.now().strftime("%H:%M:%S"),
+            error_message="",
+        )
+        self._notify(host_id, st)
+
     def start_polling(self, hosts_getter: Callable[[], List[Host]], interval_seconds: int = 15):
         """Start recurring background monitoring."""
         self.stop_polling()

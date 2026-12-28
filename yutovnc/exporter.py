@@ -118,6 +118,7 @@ class DataExporter:
                 port=port,
                 group=item.get("group", "Default"),
                 password_enc=enc_pw,
+                mac_address=item.get("mac_address", ""),
                 view_only=bool(item.get("view_only", False)),
                 fullscreen=bool(item.get("fullscreen", False)),
                 scaling=item.get("scaling", "auto"),
@@ -134,7 +135,7 @@ class DataExporter:
     def export_to_csv(db: Database, file_path: str) -> int:
         """Export hosts to CSV format (Name, IP, Port, Group, Notes)."""
         hosts = db.get_all_hosts()
-        fieldnames = ["Alias", "IP", "Port", "Group", "ViewOnly", "Fullscreen", "Scaling", "Notes"]
+        fieldnames = ["Alias", "IP", "Port", "MAC", "Group", "ViewOnly", "Fullscreen", "Scaling", "Notes"]
 
         with open(file_path, "w", newline="", encoding="utf-8-sig") as f:
             writer = csv.DictWriter(f, fieldnames=fieldnames)
@@ -144,6 +145,7 @@ class DataExporter:
                     "Alias": h.alias,
                     "IP": h.ip,
                     "Port": h.port,
+                    "MAC": h.mac_address,
                     "Group": h.group,
                     "ViewOnly": "1" if h.view_only else "0",
                     "Fullscreen": "1" if h.fullscreen else "0",
@@ -173,6 +175,7 @@ class DataExporter:
                 except ValueError:
                     port = 5900
 
+                mac_address = (row.get("MAC") or row.get("MAC Address") or "").strip()
                 group = (row.get("Group") or row.get("Category") or "Default").strip()
                 view_only = row.get("ViewOnly", "0").strip().lower() in ("1", "true", "yes")
                 fullscreen = row.get("Fullscreen", "0").strip().lower() in ("1", "true", "yes")
@@ -189,6 +192,7 @@ class DataExporter:
                     port=port,
                     group=group,
                     password_enc=password_enc,
+                    mac_address=mac_address,
                     view_only=view_only,
                     fullscreen=fullscreen,
                     scaling=scaling,

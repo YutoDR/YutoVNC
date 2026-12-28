@@ -13,6 +13,7 @@ from typing import List, Optional, Dict, Any
 from datetime import datetime
 from yutovnc.models import Host, AppSettings
 from yutovnc.paths import get_database_path, get_default_screenshots_dir
+from yutovnc.arp_utils import normalize_mac_address
 
 class Database:
     def __init__(self, db_path: Optional[str] = None):
@@ -56,6 +57,7 @@ class Database:
                     port INTEGER NOT NULL DEFAULT 5900,
                     group_name TEXT NOT NULL DEFAULT 'Default',
                     password_enc TEXT DEFAULT '',
+                    mac_address TEXT DEFAULT '',
                     view_only INTEGER NOT NULL DEFAULT 0,
                     fullscreen INTEGER NOT NULL DEFAULT 0,
                     scaling TEXT DEFAULT 'auto',
@@ -68,11 +70,19 @@ class Database:
                 )
             """)
 
+            # Safe migration for existing databases lacking mac_address
+            cur = conn.cursor()
+            cur.execute("PRAGMA table_info(hosts)")
+            existing_cols = {row["name"] for row in cur.fetchall()}
+            if "mac_address" not in existing_cols:
+                conn.execute("ALTER TABLE hosts ADD COLUMN mac_address TEXT DEFAULT ''")
+
             # Indexes for lightning-fast search
             conn.execute("CREATE INDEX IF NOT EXISTS idx_hosts_alias ON hosts(alias)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_hosts_ip ON hosts(ip)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_hosts_group ON hosts(group_name)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_hosts_fav ON hosts(is_favorite)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_hosts_mac ON hosts(mac_address)")
 
             # Settings table (key-value)
             conn.execute("""
@@ -97,20 +107,22 @@ class Database:
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         host.created_at = now
         host.updated_at = now
+        host.mac_address = normalize_mac_address(host.mac_address)
         with self._connection() as conn:
             cur = conn.cursor()
             cur.execute("""
                 INSERT INTO hosts (
-                    alias, ip, port, group_name, password_enc,
+                    alias, ip, port, group_name, password_enc, mac_address,
                     view_only, fullscreen, scaling, notes,
                     is_favorite, sort_order, created_at, updated_at, last_connected_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 host.alias.strip(),
                 host.ip.strip(),
                 host.port or 5900,
                 host.group.strip() or "Default",
                 host.password_enc or "",
+                host.mac_address,
                 1 if host.view_only else 0,
                 1 if host.fullscreen else 0,
                 host.scaling or "auto",
@@ -128,6 +140,7 @@ class Database:
         if not host.id:
             return False
         host.updated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        host.mac_address = normalize_mac_address(host.mac_address)
         with self._connection() as conn:
             cur = conn.cursor()
             cur.execute("""
@@ -137,6 +150,7 @@ class Database:
                     port = ?,
                     group_name = ?,
                     password_enc = ?,
+                    mac_address = ?,
                     view_only = ?,
                     fullscreen = ?,
                     scaling = ?,
@@ -151,6 +165,7 @@ class Database:
                 host.port or 5900,
                 host.group.strip() or "Default",
                 host.password_enc or "",
+                host.mac_address,
                 1 if host.view_only else 0,
                 1 if host.fullscreen else 0,
                 host.scaling or "auto",
@@ -160,6 +175,36 @@ class Database:
                 host.updated_at,
                 host.id
             ))
+            conn.commit()
+            return cur.rowcount > 0
+
+    def update_host_mac(self, host_id: int, mac_address: str) -> bool:
+        """Update only the mac_address of an existing host record."""
+        norm_mac = normalize_mac_address(mac_address)
+        if not host_id or not norm_mac:
+            return False
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE hosts SET mac_address = ?, updated_at = ? WHERE id = ?",
+                (norm_mac, now, host_id)
+            )
+            conn.commit()
+            return cur.rowcount > 0
+
+    def update_host_ip(self, host_id: int, new_ip: str) -> bool:
+        """Update only the IP address of an existing host record while preserving all other fields."""
+        clean_ip = (new_ip or "").strip()
+        if not host_id or not clean_ip:
+            return False
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE hosts SET ip = ?, updated_at = ? WHERE id = ?",
+                (clean_ip, now, host_id)
+            )
             conn.commit()
             return cur.rowcount > 0
 
@@ -198,8 +243,8 @@ class Database:
 
         if search_query:
             term = f"%{search_query.strip()}%"
-            query += " AND (alias LIKE ? OR ip LIKE ? OR group_name LIKE ? OR notes LIKE ?)"
-            params.extend([term, term, term, term])
+            query += " AND (alias LIKE ? OR ip LIKE ? OR group_name LIKE ? OR notes LIKE ? OR mac_address LIKE ?)"
+            params.extend([term, term, term, term, term])
 
         query += " ORDER BY is_favorite DESC, group_name ASC, alias ASC"
 
@@ -213,6 +258,73 @@ class Database:
         with self._connection() as conn:
             conn.execute("UPDATE hosts SET last_connected_at = ? WHERE id = ?", (now, host_id))
             conn.commit()
+
+    def touch_host_seen(self, host_id: int) -> bool:
+        """Update updated_at timestamp when a host is seen online during a scan."""
+        if not host_id:
+            return False
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute("UPDATE hosts SET updated_at = ? WHERE id = ?", (now, host_id))
+            conn.commit()
+            return cur.rowcount > 0
+
+    def count_mac_cleanup_candidates(self) -> tuple[int, int]:
+        """Return (duplicate_mac_count, without_mac_count) across saved hosts."""
+        hosts = self.get_all_hosts()
+        mac_counts: Dict[str, int] = {}
+        no_mac = 0
+        for h in hosts:
+            mac = normalize_mac_address(h.mac_address)
+            if not mac:
+                no_mac += 1
+            else:
+                mac_counts[mac] = mac_counts.get(mac, 0) + 1
+        duplicates = sum(cnt - 1 for cnt in mac_counts.values() if cnt > 1)
+        return duplicates, no_mac
+
+    def delete_duplicate_hosts_by_mac(self) -> int:
+        """Delete duplicate host records sharing the same MAC, keeping the best entry per MAC."""
+        hosts = self.get_all_hosts()
+        groups: Dict[str, List[Host]] = {}
+        for h in hosts:
+            mac = normalize_mac_address(h.mac_address)
+            if mac and h.id is not None:
+                groups.setdefault(mac, []).append(h)
+
+        ids_to_delete: List[int] = []
+        for mac, items in groups.items():
+            if len(items) <= 1:
+                continue
+            items.sort(
+                key=lambda x: (
+                    1 if x.is_favorite else 0,
+                    x.last_connected_at or "",
+                    x.updated_at or "",
+                    x.id or 0,
+                ),
+                reverse=True,
+            )
+            ids_to_delete.extend(x.id for x in items[1:] if x.id is not None)
+
+        if not ids_to_delete:
+            return 0
+
+        placeholders = ",".join("?" for _ in ids_to_delete)
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(f"DELETE FROM hosts WHERE id IN ({placeholders})", ids_to_delete)
+            conn.commit()
+            return cur.rowcount
+
+    def delete_hosts_without_mac(self) -> int:
+        """Delete all host records that do not have a MAC address."""
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute("DELETE FROM hosts WHERE mac_address IS NULL OR TRIM(mac_address) = ''")
+            conn.commit()
+            return cur.rowcount
 
     def toggle_favorite(self, host_id: int) -> bool:
         with self._connection() as conn:

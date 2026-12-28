@@ -20,6 +20,8 @@ from yutovnc.ui.settings_dialog import SettingsDialog
 from yutovnc.ui.import_export_dialog import ImportExportDialog
 from yutovnc.ui.session_tab import SessionTab
 from yutovnc.ui.scanner_dialog import ScannerDialog
+from yutovnc.scanner import ScanSyncSummary
+from yutovnc.arp_utils import get_mac_for_ip
 
 class MainWindow(tk.Tk):
     def __init__(self):
@@ -42,6 +44,7 @@ class MainWindow(tk.Tk):
         self.hosts_cache: List[Host] = []
         self._sort_column: Optional[str] = None
         self._sort_descending: bool = False
+        self._mac_lookup_inflight: set[int] = set()
 
         self._init_ui()
         self._setup_monitor()
@@ -87,7 +90,6 @@ class MainWindow(tk.Tk):
 
         ttk.Button(actions_frame, text="➕ Tambah Host", style="Primary.TButton", command=self._open_add_host_dialog).pack(side="left", padx=3)
         ttk.Button(actions_frame, text="📡 Scan Jaringan", command=self._open_scanner_dialog).pack(side="left", padx=3)
-        ttk.Button(actions_frame, text="⚡ 1-Klik Masuk", style="Success.TButton", command=self._connect_selected).pack(side="left", padx=3)
         ttk.Button(actions_frame, text="🔄 Cek Status", command=self._check_all_statuses).pack(side="left", padx=3)
         ttk.Button(actions_frame, text="📁 Backup", command=self._open_import_export_dialog).pack(side="left", padx=3)
         ttk.Button(actions_frame, text="⚙️ Pengaturan", command=self._open_settings_dialog).pack(side="left", padx=3)
@@ -186,7 +188,14 @@ class MainWindow(tk.Tk):
         self.filter_lbl = ttk.Label(subbar, text="Menampilkan Semua Host", font=("Segoe UI", 10, "bold"), style="TLabel")
         self.filter_lbl.pack(side="left")
 
-        # Quick filter toggle (Online only)
+        # Quick filter toggle (Online only) + MAC cleanup button
+        self.cleanup_mac_btn = ttk.Button(
+            subbar,
+            text="🧹 Bersihkan MAC",
+            command=self._open_mac_cleanup_dialog
+        )
+        self.cleanup_mac_btn.pack(side="right", padx=(10, 0))
+
         self.online_only_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(
             subbar,
@@ -200,13 +209,14 @@ class MainWindow(tk.Tk):
         tree_container.pack(fill="both", expand=True)
 
         # Treeview Columns
-        columns = ("fav", "status", "alias", "ip", "port", "group", "mode", "last", "notes")
+        columns = ("fav", "status", "alias", "ip", "port", "mac", "group", "mode", "last", "notes")
         self._host_column_headers = {
             "fav": "⭐",
             "status": "Status",
             "alias": "Nama Alias / Ruangan",
             "ip": "IP Address",
             "port": "Port",
+            "mac": "MAC Address",
             "group": "Grup / Kategori",
             "mode": "Mode Tampilan",
             "last": "Terakhir Terhubung",
@@ -223,13 +233,14 @@ class MainWindow(tk.Tk):
 
         self.host_tree.column("fav", width=40, anchor="center", stretch=False)
         self.host_tree.column("status", width=120, anchor="w", stretch=False)
-        self.host_tree.column("alias", width=190, anchor="w")
-        self.host_tree.column("ip", width=130, anchor="w")
-        self.host_tree.column("port", width=65, anchor="center", stretch=False)
-        self.host_tree.column("group", width=120, anchor="w")
-        self.host_tree.column("mode", width=110, anchor="w")
-        self.host_tree.column("last", width=140, anchor="w")
-        self.host_tree.column("notes", width=160, anchor="w")
+        self.host_tree.column("alias", width=180, anchor="w")
+        self.host_tree.column("ip", width=125, anchor="w")
+        self.host_tree.column("port", width=60, anchor="center", stretch=False)
+        self.host_tree.column("mac", width=135, anchor="center")
+        self.host_tree.column("group", width=115, anchor="w")
+        self.host_tree.column("mode", width=105, anchor="w")
+        self.host_tree.column("last", width=135, anchor="w")
+        self.host_tree.column("notes", width=150, anchor="w")
 
         # Scrollbar
         scrollbar = ttk.Scrollbar(tree_container, orient="vertical", command=self.host_tree.yview)
@@ -457,6 +468,8 @@ class MainWindow(tk.Tk):
                 return (1, 0, raw_ip.lower(), int(host.port or 5900))
         if col_id == "port":
             return (int(host.port or 5900), host.alias.lower())
+        if col_id == "mac":
+            return (0 if host.mac_address else 1, (host.mac_address or "").upper(), host.alias.lower())
         if col_id == "group":
             return (host.group.lower(), host.alias.lower())
         if col_id == "mode":
@@ -540,6 +553,7 @@ class MainWindow(tk.Tk):
                     h.alias,
                     h.ip,
                     str(h.port),
+                    h.mac_address or "-",
                     h.group,
                     mode_str,
                     last_conn,
@@ -570,6 +584,39 @@ class MainWindow(tk.Tk):
             self.selected_group_filter = node_id[4:]
         self.refresh_host_list()
 
+    def _try_fill_mac_async(self, host: Optional[Host]):
+        """Populate host.mac_address via Windows ARP if currently empty."""
+        if not host or not host.id or (host.mac_address or "").strip():
+            return
+        host_id = host.id
+        ip = (host.ip or "").strip()
+        if not ip or host_id in self._mac_lookup_inflight:
+            return
+        self._mac_lookup_inflight.add(host_id)
+
+        def worker():
+            try:
+                mac = get_mac_for_ip(ip)
+                if mac and self.db.update_host_mac(host_id, mac):
+                    def apply_ui():
+                        for cached in self.hosts_cache:
+                            if cached.id == host_id:
+                                cached.mac_address = mac
+                        item_id = str(host_id)
+                        if self.host_tree.exists(item_id):
+                            vals = list(self.host_tree.item(item_id, "values"))
+                            if len(vals) >= 10:
+                                vals[5] = mac
+                                self.host_tree.item(item_id, values=vals)
+                    try:
+                        self.after(0, apply_ui)
+                    except RuntimeError:
+                        pass
+            finally:
+                self._mac_lookup_inflight.discard(host_id)
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def _setup_monitor(self):
         """Set up status callbacks and auto-polling."""
         def on_status_update(host_id: int, status: HostStatus):
@@ -584,6 +631,12 @@ class MainWindow(tk.Tk):
                         else:
                             current_values[1] = "🔴 Offline"
                         self.host_tree.item(item_id, values=current_values)
+                if status.online:
+                    target_host = next((h for h in self.hosts_cache if h.id == host_id), None)
+                    if target_host is None:
+                        target_host = self.db.get_host_by_id(host_id)
+                    if target_host and not target_host.mac_address:
+                        self._try_fill_mac_async(target_host)
             self.after(0, ui_update)
 
         self.monitor.register_callback(on_status_update)
@@ -614,6 +667,7 @@ class MainWindow(tk.Tk):
 
         self.status_lbl.configure(text=f"Menghubungkan ke '{host.alias}' ({host.ip}:{host.port})...")
         self.db.update_last_connected(host.id)
+        self._try_fill_mac_async(host)
 
         if embed:
             # Create session tab first so we have the container HWND
@@ -768,6 +822,7 @@ class MainWindow(tk.Tk):
         self.refresh_host_list()
         self.refresh_group_sidebar()
         self.monitor.check_host_async(host)
+        self._try_fill_mac_async(host)
         self.status_lbl.configure(text=f"Host '{host.alias}' berhasil disimpan.")
 
     def _delete_selected_host(self):
@@ -865,6 +920,106 @@ class MainWindow(tk.Tk):
             self.refresh_group_sidebar()
             self.refresh_host_list()
 
+    def _open_mac_cleanup_dialog(self):
+        """Open dialog to remove duplicate-MAC hosts and/or hosts without a MAC address."""
+        dup_count, no_mac_count = self.db.count_mac_cleanup_candidates()
+        if dup_count == 0 and no_mac_count == 0:
+            messagebox.showinfo(
+                "Bersihkan MAC",
+                "Tidak ditemukan host duplikat berdasarkan MAC maupun host tanpa MAC Address.",
+                parent=self
+            )
+            return
+
+        dlg = tk.Toplevel(self)
+        dlg.title("🧹 Bersihkan Daftar Host (MAC)")
+        dlg.geometry("460x260")
+        dlg.resizable(False, False)
+        dlg.configure(bg=self.colors["surface"])
+        dlg.transient(self)
+        dlg.grab_set()
+
+        body = ttk.Frame(dlg, style="Surface.TFrame", padding=(20, 16))
+        body.pack(fill="both", expand=True)
+
+        ttk.Label(
+            body,
+            text="Pilih opsi pembersihan daftar host:",
+            style="Title.TLabel",
+            font=("Segoe UI", 11, "bold")
+        ).pack(anchor="w", pady=(0, 8))
+
+        del_dup_var = tk.BooleanVar(value=dup_count > 0)
+        del_nomac_var = tk.BooleanVar(value=(dup_count == 0 and no_mac_count > 0))
+
+        ttk.Checkbutton(
+            body,
+            text=f"Hapus duplikat berdasarkan MAC Address ({dup_count} duplikat ditemukan)",
+            variable=del_dup_var,
+            style="Surface.TCheckbutton"
+        ).pack(anchor="w", pady=4)
+
+        ttk.Checkbutton(
+            body,
+            text=f"Hapus daftar host tanpa MAC Address ({no_mac_count} host ditemukan)",
+            variable=del_nomac_var,
+            style="Surface.TCheckbutton"
+        ).pack(anchor="w", pady=4)
+
+        ttk.Label(
+            body,
+            text="Catatan: Untuk duplikat MAC, aplikasi mempertahankan 1 record utama (Favorit / terbaru).",
+            style="SurfaceMuted.TLabel",
+            wraplength=410
+        ).pack(anchor="w", pady=(8, 12))
+
+        btns = ttk.Frame(body, style="Surface.TFrame")
+        btns.pack(fill="x", side="bottom")
+
+        def execute_cleanup():
+            do_dup = del_dup_var.get()
+            do_nomac = del_nomac_var.get()
+            if not do_dup and not do_nomac:
+                messagebox.showwarning("Pilih Opsi", "Centang minimal satu opsi pembersihan.", parent=dlg)
+                return
+
+            parts = []
+            if do_dup:
+                parts.append(f"{dup_count} host duplikat MAC")
+            if do_nomac:
+                parts.append(f"{no_mac_count} host tanpa MAC")
+
+            if not messagebox.askyesno(
+                "Konfirmasi Pembersihan",
+                f"Hapus {' dan '.join(parts)} dari database?",
+                parent=dlg
+            ):
+                return
+
+            removed_dup = self.db.delete_duplicate_hosts_by_mac() if do_dup else 0
+            removed_nomac = self.db.delete_hosts_without_mac() if do_nomac else 0
+            total_removed = removed_dup + removed_nomac
+
+            self.refresh_group_sidebar()
+            self.refresh_host_list()
+            self.status_lbl.configure(
+                text=f"🧹 Pembersihan selesai: {removed_dup} duplikat MAC & {removed_nomac} host tanpa MAC dihapus."
+            )
+            dlg.destroy()
+            messagebox.showinfo(
+                "Selesai",
+                f"Berhasil menghapus {total_removed} host ({removed_dup} duplikat MAC, {removed_nomac} tanpa MAC).",
+                parent=self
+            )
+
+        ttk.Button(btns, text="Batal", command=dlg.destroy).pack(side="right", padx=(8, 0))
+        ttk.Button(btns, text="🧹 Hapus Terpilih", style="Danger.TButton", command=execute_cleanup).pack(side="right")
+
+        dlg.update_idletasks()
+        x = self.winfo_rootx() + max(0, (self.winfo_width() - 460) // 2)
+        y = self.winfo_rooty() + max(0, (self.winfo_height() - 260) // 2)
+        dlg.geometry(f"460x260+{x}+{y}")
+
     def _open_scanner_dialog(self):
         ScannerDialog(
             self,
@@ -874,12 +1029,15 @@ class MainWindow(tk.Tk):
             theme_name=self.settings.theme
         )
 
-    def _on_scanner_hosts_added(self):
+    def _on_scanner_hosts_added(self, summary: Optional[ScanSyncSummary] = None):
         if self.selected_group_filter not in ("All", "Default"):
             self.selected_group_filter = "Default"
         self.refresh_group_sidebar()
         self.refresh_host_list()
-        self.status_lbl.configure(text="Host hasil scan berhasil ditambahkan ke grup 'Default'.")
+        if summary is not None:
+            self.status_lbl.configure(text=summary.format_banner())
+        else:
+            self.status_lbl.configure(text="Host hasil scan berhasil ditambahkan ke grup 'Default'.")
         self.monitor.check_all_hosts_async(self.db.get_all_hosts())
 
     # --- Settings & Import/Export Dialogs ---

@@ -16,6 +16,7 @@ from yutovnc.database import Database
 from yutovnc.security import encrypt_password_dpapi, decrypt_password_dpapi
 from yutovnc.monitor import StatusMonitor
 from yutovnc.theme import get_theme_colors
+from yutovnc.arp_utils import normalize_mac_address
 
 class HostDialog(tk.Toplevel):
     def __init__(
@@ -219,6 +220,12 @@ class HostDialog(tk.Toplevel):
         scale_combo = ttk.Combobox(form, textvariable=self.scaling_var, values=["auto", "fit", "100%", "none"], state="readonly")
         scale_combo.pack(fill="x", pady=(0, 10))
 
+        # 6b. MAC Address (Optional, auto-populated via ARP when empty)
+        ttk.Label(form, text="MAC Address (Opsional, format AA:BB:CC:DD:EE:FF)", style="Surface.TLabel", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(4, 2))
+        self.mac_var = tk.StringVar()
+        self.mac_entry = ttk.Entry(form, textvariable=self.mac_var)
+        self.mac_entry.pack(fill="x", pady=(0, 10))
+
         # 7. Notes
         ttk.Label(form, text="Catatan / Keterangan (Opsional)", style="Surface.TLabel", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(4, 2))
         self.notes_text = tk.Text(
@@ -291,6 +298,7 @@ class HostDialog(tk.Toplevel):
         self.view_only_var.set(self.host.view_only)
         self.fullscreen_var.set(self.host.fullscreen)
         self.scaling_var.set(self.host.scaling)
+        self.mac_var.set(self.host.mac_address or "")
         self.favorite_var.set(self.host.is_favorite)
         if self.host.notes:
             self.notes_text.insert("1.0", self.host.notes)
@@ -386,6 +394,13 @@ class HostDialog(tk.Toplevel):
         # Ensure group exists
         self.db.add_group(group)
 
+        raw_mac = self.mac_var.get().strip()
+        norm_mac = normalize_mac_address(raw_mac)
+        if raw_mac and not norm_mac:
+            messagebox.showwarning("Validasi", "Format MAC Address tidak valid. Gunakan format AA:BB:CC:DD:EE:FF.", parent=self)
+            self.mac_entry.focus()
+            return
+
         if self.host and self.host.id is not None:
             # Update existing
             self.host.alias = alias
@@ -393,6 +408,7 @@ class HostDialog(tk.Toplevel):
             self.host.port = port
             self.host.group = group
             self.host.password_enc = enc_pw
+            self.host.mac_address = norm_mac
             self.host.view_only = self.view_only_var.get()
             self.host.fullscreen = self.fullscreen_var.get()
             self.host.scaling = self.scaling_var.get()
@@ -408,6 +424,7 @@ class HostDialog(tk.Toplevel):
                 port=port,
                 group=group,
                 password_enc=enc_pw,
+                mac_address=norm_mac,
                 view_only=self.view_only_var.get(),
                 fullscreen=self.fullscreen_var.get(),
                 scaling=self.scaling_var.get(),

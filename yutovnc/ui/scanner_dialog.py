@@ -7,13 +7,19 @@ Includes checkbox multi-selection and sets default group to 'Default'.
 
 import tkinter as tk
 from tkinter import ttk, messagebox
-from typing import Optional, Callable, List, Set
-import threading
+from typing import Optional, Callable, List, Set, Dict, Tuple
 
+from yutovnc.arp_utils import get_arp_table, normalize_mac_address
 from yutovnc.database import Database
 from yutovnc.models import Host
 from yutovnc.monitor import StatusMonitor
-from yutovnc.scanner import NetworkScanner, ScanResult
+from yutovnc.scanner import (
+    NetworkScanner,
+    ScanResult,
+    ScanSyncSummary,
+    reconcile_scan_with_arp,
+    suggest_scan_subnet,
+)
 from yutovnc.theme import get_theme_colors
 from yutovnc.ui.host_dialog import HostDialog
 
@@ -23,7 +29,7 @@ class ScannerDialog(tk.Toplevel):
         parent: tk.Tk,
         db: Database,
         monitor: Optional[StatusMonitor] = None,
-        on_hosts_added: Optional[Callable[[], None]] = None,
+        on_hosts_added: Optional[Callable[[Optional[ScanSyncSummary]], None]] = None,
         theme_name: str = "dark"
     ):
         super().__init__(parent)
@@ -40,9 +46,12 @@ class ScannerDialog(tk.Toplevel):
         self.transient(parent)
         self.grab_set()
 
-        # Cache of scan results, checked row keys, and database existing IP:port set
+        # Cache of scan results, ARP mapping, checked row keys, and database existing IP:port set
         self.results: List[ScanResult] = []
+        self.arp_map: Dict[str, str] = {}
         self.checked_keys: Set[str] = set()
+        self.updated_endpoints: Set[Tuple[str, int]] = set()
+        self.last_summary: Optional[ScanSyncSummary] = None
         self.existing_hosts_set = self._get_existing_hosts_set()
 
         self._init_ui()
@@ -70,10 +79,10 @@ class ScannerDialog(tk.Toplevel):
         header = ttk.Frame(self, style="Surface.TFrame", padding=(20, 14, 20, 8))
         header.pack(side="top", fill="x")
 
-        ttk.Label(header, text="📡 Pemindai Jaringan Lokal (VNC Scanner)", style="Title.TLabel", font=("Segoe UI", 13, "bold")).pack(anchor="w")
+        ttk.Label(header, text="📡 Pemindai Jaringan Lokal (VNC Scanner & Auto-Sync MAC)", style="Title.TLabel", font=("Segoe UI", 13, "bold")).pack(anchor="w")
         ttk.Label(
             header,
-            text="Deteksi otomatis seluruh komputer di subnet lokal yang mengaktifkan VNC dan pilih untuk ditambahkan ke grup Default.",
+            text="Pindai VNC aktif di subnet lokal, perbarui IP host yang berubah otomatis via MAC Address, atau tambahkan host baru ke grup Default.",
             style="SurfaceMuted.TLabel"
         ).pack(anchor="w", pady=(2, 0))
 
@@ -117,7 +126,8 @@ class ScannerDialog(tk.Toplevel):
         # Target Subnet input
         ttk.Label(cfg_panel, text="Subnet / Rentang IP:", style="Surface.TLabel", font=("Segoe UI", 9, "bold")).grid(row=0, column=0, sticky="w", padx=(0, 6))
 
-        def_cidr, def_s, def_e = NetworkScanner.get_default_subnet()
+        _, def_s, def_e = NetworkScanner.get_default_subnet()
+        def_cidr = suggest_scan_subnet(self.db.get_all_hosts())
         self.target_var = tk.StringVar(value=def_cidr)
         self.target_entry = ttk.Entry(cfg_panel, textvariable=self.target_var, width=24)
         self.target_entry.grid(row=0, column=1, sticky="w", padx=(0, 16))
@@ -178,24 +188,26 @@ class ScannerDialog(tk.Toplevel):
         table_container = ttk.Frame(main_content, style="Surface.TFrame")
         table_container.pack(fill="both", expand=True)
 
-        cols = ("check", "status", "ip", "hostname", "port", "latency", "db_status")
+        cols = ("check", "status", "ip", "mac", "hostname", "port", "latency", "db_status")
         self.tree = ttk.Treeview(table_container, columns=cols, show="headings", selectmode="extended")
 
         self.tree.heading("check", text="Pilih", command=self._toggle_select_all)
         self.tree.heading("status", text="Status VNC")
         self.tree.heading("ip", text="IP Address")
+        self.tree.heading("mac", text="MAC Address")
         self.tree.heading("hostname", text="Nama Komputer (Hostname)")
         self.tree.heading("port", text="Port")
         self.tree.heading("latency", text="Latensi")
         self.tree.heading("db_status", text="Status Database")
 
-        self.tree.column("check", width=55, anchor="center")
-        self.tree.column("status", width=120, anchor="w")
-        self.tree.column("ip", width=135, anchor="w")
-        self.tree.column("hostname", width=210, anchor="w")
-        self.tree.column("port", width=65, anchor="center")
-        self.tree.column("latency", width=80, anchor="center")
-        self.tree.column("db_status", width=120, anchor="center")
+        self.tree.column("check", width=50, anchor="center")
+        self.tree.column("status", width=110, anchor="w")
+        self.tree.column("ip", width=120, anchor="w")
+        self.tree.column("mac", width=135, anchor="center")
+        self.tree.column("hostname", width=170, anchor="w")
+        self.tree.column("port", width=55, anchor="center")
+        self.tree.column("latency", width=70, anchor="center")
+        self.tree.column("db_status", width=165, anchor="center")
 
         tree_scroll = ttk.Scrollbar(table_container, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=tree_scroll.set)
@@ -231,7 +243,11 @@ class ScannerDialog(tk.Toplevel):
 
         # Reset state & table
         self.results.clear()
+        self.arp_map.clear()
         self.checked_keys.clear()
+        self.updated_endpoints.clear()
+        self.last_summary = None
+        self.existing_hosts_set = self._get_existing_hosts_set()
         for item in self.tree.get_children():
             self.tree.delete(item)
 
@@ -248,9 +264,6 @@ class ScannerDialog(tk.Toplevel):
             nonlocal active_count
             if res.is_open:
                 active_count += 1
-                # Automatically pre-check newly discovered active VNC servers
-                if (res.ip, res.port) not in self.existing_hosts_set:
-                    self.checked_keys.add(f"{res.ip}:{res.port}")
 
             self.results.append(res)
             self._insert_single_result(res)
@@ -267,16 +280,41 @@ class ScannerDialog(tk.Toplevel):
             self.after(0, update_ui)
 
         def on_complete(all_res: List[ScanResult]):
+            arp_table = get_arp_table()
+
             def finish_ui():
+                self.arp_map = arp_table
+                summary = reconcile_scan_with_arp(self.db, self.arp_map, self.results)
+                self.last_summary = summary
+                self.existing_hosts_set = self._get_existing_hosts_set()
+
+                self.updated_endpoints.clear()
+                for u in summary.updated_hosts:
+                    h_obj = self.db.get_host_by_id(u.host_id)
+                    h_port = int(h_obj.port) if h_obj else port
+                    self.updated_endpoints.add((u.new_ip, h_port))
+                    if u.latency_ms > 0:
+                        self.monitor.mark_host_online(u.host_id, u.latency_ms)
+
+                for m in summary.matched_hosts:
+                    if m.latency_ms > 0:
+                        self.monitor.mark_host_online(m.host_id, m.latency_ms)
+
+                # Pre-check only genuinely new active VNC hosts
+                self.checked_keys = {f"{nh.ip}:{nh.port}" for nh in summary.new_hosts}
+
                 self.scan_btn.configure(state="normal")
                 self.stop_btn.configure(state="disabled")
-                total_open = sum(1 for r in self.results if r.is_open)
-                self.status_lbl.configure(
-                    text=f"✓ Pemindaian selesai! Ditemukan {total_open} PC dengan VNC aktif dari {len(self.results)} IP.",
-                    foreground=self.colors["online"] if total_open > 0 else self.colors["text_muted"]
-                )
+                banner = summary.format_banner()
+                color = self.colors["online"] if (summary.updated_hosts or summary.new_hosts) else self.colors["text_muted"]
+                self.status_lbl.configure(text=banner, foreground=color)
+
                 self._refresh_results_table()
                 self._update_action_counts()
+
+                if (summary.updated_hosts or summary.matched_hosts or summary.mac_backfilled) and self.on_hosts_added:
+                    self.on_hosts_added(summary)
+
             self.after(0, finish_ui)
 
         # Launch background scan
@@ -301,9 +339,11 @@ class ScannerDialog(tk.Toplevel):
         if self.active_only_var.get() and not res.is_open:
             return
 
+        mac_val = normalize_mac_address(self.arp_map.get(res.ip, ""))
+
         # Check search query
         q = self.search_filter_var.get().strip().lower()
-        if q and (q not in res.ip.lower() and q not in res.hostname.lower()):
+        if q and (q not in res.ip.lower() and q not in res.hostname.lower() and q not in mac_val.lower()):
             return
 
         row_key = f"{res.ip}:{res.port}"
@@ -314,14 +354,20 @@ class ScannerDialog(tk.Toplevel):
         latency_text = f"{res.latency_ms} ms" if res.is_open else "-"
         host_name = res.hostname or "-"
 
-        is_saved = (res.ip, res.port) in self.existing_hosts_set
-        db_text = "✓ Sudah Ada" if is_saved else "➕ Tambah"
+        if (res.ip, res.port) in self.updated_endpoints:
+            db_text = "🔄 IP Diperbarui (MAC)"
+        elif (res.ip, res.port) in self.existing_hosts_set:
+            db_text = "✓ Sudah Ada"
+        elif res.is_open:
+            db_text = "➕ Host Baru"
+        else:
+            db_text = "-"
 
         self.tree.insert(
             "",
             "end",
             iid=row_key,
-            values=(check_sym, status_text, res.ip, host_name, res.port, latency_text, db_text)
+            values=(check_sym, status_text, res.ip, mac_val or "-", host_name, res.port, latency_text, db_text)
         )
 
     def _refresh_results_table(self):
@@ -379,8 +425,9 @@ class ScannerDialog(tk.Toplevel):
         count = len(checked_unadded)
         self.add_selected_btn.configure(text=f"➕ Tambah Terpilih ({count})")
         total_open = sum(1 for r in self.results if r.is_open)
+        upd_cnt = len(self.last_summary.updated_hosts) if self.last_summary else 0
         self.footer_stats_lbl.configure(
-            text=f"Total: {len(self.results)} IP | 🟢 {total_open} VNC Aktif | ☑ {len(self.checked_keys)} Dicentang"
+            text=f"Total: {len(self.results)} IP | 🟢 {total_open} Aktif | 🔄 {upd_cnt} Diperbarui | ☑ {len(self.checked_keys)} Dipilih"
         )
 
     def _on_tree_click(self, event):
@@ -397,8 +444,8 @@ class ScannerDialog(tk.Toplevel):
             self._toggle_check(row_id)
             return "break"
 
-        # Clicked Status Database column (#7)
-        if col == "#7":
+        # Clicked Status Database column (#8)
+        if col == "#8":
             # If not yet saved in DB, open HostDialog
             is_saved = any(f"{r.ip}:{r.port}" == row_id and (r.ip, r.port) in self.existing_hosts_set for r in self.results)
             if not is_saved:
@@ -442,6 +489,7 @@ class ScannerDialog(tk.Toplevel):
             ip=res.ip,
             port=res.port,
             group="Default",
+            mac_address=self.arp_map.get(res.ip, ""),
             notes="Ditemukan via Pemindai Jaringan"
         )
 
@@ -478,6 +526,7 @@ class ScannerDialog(tk.Toplevel):
 
         # Ensure Default group exists
         self.db.add_group("Default")
+        arp_map = self.arp_map or get_arp_table()
         added_count = 0
         for r in checked_unadded:
             alias = r.hostname if r.hostname else f"PC {r.ip}"
@@ -486,6 +535,7 @@ class ScannerDialog(tk.Toplevel):
                 ip=r.ip,
                 port=r.port,
                 group="Default",
+                mac_address=arp_map.get(r.ip, ""),
                 notes="Ditemukan via Pemindai Jaringan"
             )
             self.db.add_host(new_h)
@@ -497,7 +547,7 @@ class ScannerDialog(tk.Toplevel):
         self._update_action_counts()
 
         if self.on_hosts_added:
-            self.on_hosts_added()
+            self.on_hosts_added(self.last_summary)
 
         messagebox.showinfo("Berhasil", f"Berhasil menambahkan {added_count} host ke dalam grup 'Default'.", parent=self)
 
@@ -517,6 +567,7 @@ class ScannerDialog(tk.Toplevel):
             return
 
         self.db.add_group("Default")
+        arp_map = self.arp_map or get_arp_table()
         added_count = 0
         for r in active_unadded:
             alias = r.hostname if r.hostname else f"PC {r.ip}"
@@ -525,6 +576,7 @@ class ScannerDialog(tk.Toplevel):
                 ip=r.ip,
                 port=r.port,
                 group="Default",
+                mac_address=arp_map.get(r.ip, ""),
                 notes="Ditemukan via Pemindai Jaringan"
             )
             self.db.add_host(new_h)
@@ -536,7 +588,7 @@ class ScannerDialog(tk.Toplevel):
         self._update_action_counts()
 
         if self.on_hosts_added:
-            self.on_hosts_added()
+            self.on_hosts_added(self.last_summary)
 
         messagebox.showinfo("Berhasil", f"Berhasil menambahkan {added_count} host ke dalam grup 'Default'.", parent=self)
 
