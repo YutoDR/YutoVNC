@@ -2,9 +2,9 @@
 ; Generates a clean, professional Windows Setup installer (Setup_YutoVNC.exe)
 
 #define MyAppName "YutoVNC"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "YutoVNC Team"
-#define MyAppURL "https://github.com/yutovnc"
+#define MyAppURL "https://github.com/YutoDR/YutoVNC"
 #define MyAppExeName "YutoVNC.exe"
 
 [Setup]
@@ -59,8 +59,18 @@ Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
+; Register Windows Firewall inbound rules so TightVNC engine and YutoVNC do not trigger popups
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""YutoVNC Engine"""; Flags: runhidden
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""YutoVNC Engine"" dir=in action=allow program=""{app}\bin\tvnviewer.exe"" enable=yes"; Flags: runhidden
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""YutoVNC App"""; Flags: runhidden
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""YutoVNC App"" dir=in action=allow program=""{app}\{#MyAppExeName}"" enable=yes"; Flags: runhidden
 ; Option to launch YutoVNC immediately after setup completes
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+; Clean up Windows Firewall rules on uninstall
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""YutoVNC Engine"""; Flags: runhidden; RunOnceId: "DeleteFirewallRuleEngine"
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""YutoVNC App"""; Flags: runhidden; RunOnceId: "DeleteFirewallRuleApp"
 
 [UninstallDelete]
 ; Clean up any leftover cached logs or temp files in installation directory

@@ -19,7 +19,7 @@ from typing import Optional, List, Dict, Callable
 from datetime import datetime
 from yutovnc.models import Host, AppSettings
 from yutovnc.security import decrypt_password_dpapi
-from yutovnc.paths import get_resource_path
+from yutovnc.paths import find_default_viewer_path, get_resource_path
 
 user32 = ctypes.windll.user32
 gdi32 = ctypes.windll.gdi32
@@ -129,42 +129,7 @@ class Session:
 
 def find_viewer_path(configured_path: Optional[str] = None) -> str:
     """Find a valid VNC viewer executable."""
-    if configured_path and os.path.exists(configured_path):
-        return configured_path
-
-    # 1. Check bundled binaries (via sys._MEIPASS or adjacent to exe)
-    for bundled in [
-        get_resource_path(os.path.join("bin", "tvnviewer.exe")),
-        get_resource_path("tvnviewer.exe"),
-        get_resource_path(os.path.join("bin", "vncviewer.exe")),
-        get_resource_path("vncviewer.exe"),
-    ]:
-        if os.path.exists(bundled):
-            return bundled
-
-    # 2. Common standard system installations
-    standard_paths = [
-        r"C:\Program Files\TightVNC\tvnviewer.exe",
-        r"C:\Program Files (x86)\TightVNC\tvnviewer.exe",
-        r"C:\Program Files\TigerVNC\vncviewer.exe",
-        r"C:\Program Files (x86)\TigerVNC\vncviewer.exe",
-        r"C:\Program Files\UltraVNC\vncviewer.exe",
-        r"C:\Program Files (x86)\UltraVNC\vncviewer.exe",
-        r"C:\Program Files\RealVNC\VNC Viewer\vncviewer.exe"
-    ]
-    for p in standard_paths:
-        if os.path.exists(p):
-            return p
-
-    # 3. Check PATH
-    for name in ["tvnviewer.exe", "vncviewer.exe"]:
-        where = subprocess.run(["where", name], capture_output=True, text=True, shell=True)
-        if where.returncode == 0 and where.stdout.strip():
-            first = where.stdout.strip().splitlines()[0]
-            if os.path.exists(first):
-                return first
-
-    return configured_path or r"C:\Program Files\TightVNC\tvnviewer.exe"
+    return find_default_viewer_path(configured_path)
 
 
 def build_viewer_command(viewer_path: str, host: Host, password_plain: str) -> List[str]:

@@ -4,7 +4,7 @@ import unittest
 import os
 import tempfile
 from yutovnc.database import Database
-from yutovnc.models import Host
+from yutovnc.models import AppSettings, Host
 from yutovnc.security import encrypt_password_dpapi
 
 class TestDatabase(unittest.TestCase):
@@ -100,6 +100,23 @@ class TestDatabase(unittest.TestCase):
         reloaded = self.db.get_all_settings()
         self.assertEqual(reloaded.auto_refresh_interval, 45)
         self.assertEqual(reloaded.theme, "light")
+
+    def test_default_viewer_path_and_autodetect_when_missing(self):
+        defaults = AppSettings()
+        self.assertTrue(defaults.vnc_viewer_path.endswith(os.path.join("bin", "tvnviewer.exe")))
+
+        # Fresh DB should resolve bundled bin\tvnviewer.exe
+        loaded = self.db.get_all_settings()
+        self.assertTrue(loaded.vnc_viewer_path.endswith(os.path.join("bin", "tvnviewer.exe")))
+        self.assertTrue(os.path.exists(loaded.vnc_viewer_path))
+
+        # If DB stores a missing path, get_all_settings auto-detects and repairs it
+        missing_path = r"C:\NonExistent\TightVNC\tvnviewer.exe"
+        self.db.set_setting("vnc_viewer_path", missing_path)
+        repaired = self.db.get_all_settings()
+        self.assertNotEqual(repaired.vnc_viewer_path, missing_path)
+        self.assertTrue(repaired.vnc_viewer_path.endswith(os.path.join("bin", "tvnviewer.exe")))
+        self.assertEqual(self.db.get_setting("vnc_viewer_path"), repaired.vnc_viewer_path)
 
 if __name__ == "__main__":
     unittest.main()

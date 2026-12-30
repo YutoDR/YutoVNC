@@ -1,3 +1,4 @@
 """YutoVNC - Smart Remote Client package."""
-__version__ = "1.0.0"
+APP_VERSION = "v1.1.0"
+__version__ = APP_VERSION.lstrip("vV")
 __author__ = "YutoVNC Team"

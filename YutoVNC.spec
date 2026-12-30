@@ -28,6 +28,12 @@ hidden_imports = [
     'ctypes.wintypes',
     'ipaddress',
     'concurrent.futures',
+    'json',
+    'ssl',
+    'tempfile',
+    'urllib',
+    'urllib.request',
+    'urllib.error',
     'tkinter',
     'tkinter.ttk',
     'tkinter.messagebox',
@@ -41,6 +47,7 @@ hidden_imports = [
     'yutovnc.vnc_launcher',
     'yutovnc.scanner',
     'yutovnc.arp_utils',
+    'yutovnc.updater',
     'yutovnc.exporter',
     'yutovnc.theme',
     'yutovnc.paths',
@@ -51,6 +58,7 @@ hidden_imports = [
     'yutovnc.ui.import_export_dialog',
     'yutovnc.ui.session_tab',
     'yutovnc.ui.scanner_dialog',
+    'yutovnc.ui.update_dialog',
 ]
 
 a = Analysis(

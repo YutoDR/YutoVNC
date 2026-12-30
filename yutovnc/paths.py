@@ -9,6 +9,8 @@ Ensures:
 import os
 import sys
 import shutil
+import subprocess
+from typing import Optional
 
 def get_app_dir() -> str:
     """Return application directory (folder containing main executable or main script)."""
@@ -106,3 +108,57 @@ def get_logs_dir() -> str:
     logs_dir = os.path.join(get_app_data_dir(), "logs")
     os.makedirs(logs_dir, exist_ok=True)
     return logs_dir
+
+
+def get_default_vnc_viewer_path() -> str:
+    """Return the bundled bin\\tvnviewer.exe path as the default VNC viewer."""
+    return get_resource_path(os.path.join("bin", "tvnviewer.exe"))
+
+
+def find_default_viewer_path(configured_path: Optional[str] = None) -> str:
+    """Find a valid VNC viewer executable, preferring bundled bin\\tvnviewer.exe."""
+    if configured_path and os.path.exists(configured_path):
+        return configured_path
+
+    # 1. Bundled binaries (prefer bin\tvnviewer.exe)
+    for bundled in [
+        get_resource_path(os.path.join("bin", "tvnviewer.exe")),
+        get_resource_path("tvnviewer.exe"),
+        get_resource_path(os.path.join("bin", "vncviewer.exe")),
+        get_resource_path("vncviewer.exe"),
+    ]:
+        if os.path.exists(bundled):
+            return bundled
+
+    # 2. Common standard system installations
+    standard_paths = [
+        r"C:\Program Files\TightVNC\tvnviewer.exe",
+        r"C:\Program Files (x86)\TightVNC\tvnviewer.exe",
+        r"C:\Program Files\TigerVNC\vncviewer.exe",
+        r"C:\Program Files (x86)\TigerVNC\vncviewer.exe",
+        r"C:\Program Files\UltraVNC\vncviewer.exe",
+        r"C:\Program Files (x86)\UltraVNC\vncviewer.exe",
+        r"C:\Program Files\RealVNC\VNC Viewer\vncviewer.exe",
+    ]
+    for p in standard_paths:
+        if os.path.exists(p):
+            return p
+
+    # 3. Check PATH silently
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    for name in ["tvnviewer.exe", "vncviewer.exe"]:
+        try:
+            where = subprocess.run(
+                ["where", name],
+                capture_output=True,
+                text=True,
+                creationflags=flags,
+            )
+            if where.returncode == 0 and where.stdout.strip():
+                first = where.stdout.strip().splitlines()[0]
+                if os.path.exists(first):
+                    return first
+        except Exception:
+            pass
+
+    return configured_path or get_default_vnc_viewer_path()

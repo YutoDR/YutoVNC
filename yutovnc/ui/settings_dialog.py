@@ -215,7 +215,11 @@ class SettingsDialog(tk.Toplevel):
             self.ss_dir_var.set(d)
 
     def _load_data(self):
-        self.path_var.set(self.settings.vnc_viewer_path)
+        viewer_path = (self.settings.vnc_viewer_path or "").strip()
+        if not viewer_path or not os.path.exists(viewer_path):
+            viewer_path = find_viewer_path()
+            self.settings.vnc_viewer_path = viewer_path
+        self.path_var.set(viewer_path)
         self.embed_var.set(self.settings.embed_in_tab)
         iv = self.settings.auto_refresh_interval
         if iv == 0:

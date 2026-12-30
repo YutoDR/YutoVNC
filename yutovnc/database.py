@@ -12,7 +12,7 @@ import os
 from typing import List, Optional, Dict, Any
 from datetime import datetime
 from yutovnc.models import Host, AppSettings
-from yutovnc.paths import get_database_path, get_default_screenshots_dir
+from yutovnc.paths import find_default_viewer_path, get_database_path, get_default_screenshots_dir
 from yutovnc.arp_utils import normalize_mac_address
 
 class Database:
@@ -415,20 +415,15 @@ class Database:
 
     def get_all_settings(self) -> AppSettings:
         settings = AppSettings()
-        # Look for default tvnviewer paths if setting not explicitly set
-        default_viewer = settings.vnc_viewer_path
-        if not os.path.exists(default_viewer):
-            for path in [
-                r"C:\Program Files\TightVNC\tvnviewer.exe",
-                r"C:\Program Files (x86)\TightVNC\tvnviewer.exe",
-                r"C:\Program Files\RealVNC\VNC Viewer\vncviewer.exe",
-                r"C:\Program Files\TigerVNC\vncviewer.exe"
-            ]:
-                if os.path.exists(path):
-                    default_viewer = path
-                    break
+        stored_viewer = self.get_setting("vnc_viewer_path", "").strip()
+        if stored_viewer and os.path.exists(stored_viewer):
+            settings.vnc_viewer_path = stored_viewer
+        else:
+            detected_viewer = find_default_viewer_path()
+            settings.vnc_viewer_path = detected_viewer
+            if stored_viewer and os.path.exists(detected_viewer):
+                self.set_setting("vnc_viewer_path", detected_viewer)
 
-        settings.vnc_viewer_path = self.get_setting("vnc_viewer_path", default_viewer)
         settings.embed_in_tab = self.get_setting("embed_in_tab", "1") == "1"
         settings.auto_refresh_interval = int(self.get_setting("auto_refresh_interval", "15"))
         settings.connection_timeout = int(self.get_setting("connection_timeout", "2"))

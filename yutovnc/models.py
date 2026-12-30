@@ -58,11 +58,11 @@ class HostStatus:
     last_checked: str = ""
     error_message: str = ""
 
-from yutovnc.paths import get_default_screenshots_dir
+from yutovnc.paths import get_default_screenshots_dir, get_default_vnc_viewer_path
 
 @dataclass
 class AppSettings:
-    vnc_viewer_path: str = r"C:\Program Files\TightVNC\tvnviewer.exe"
+    vnc_viewer_path: str = field(default_factory=get_default_vnc_viewer_path)
     embed_in_tab: bool = True
     auto_refresh_interval: int = 15      # In seconds, 0 = disabled
     connection_timeout: int = 2          # In seconds

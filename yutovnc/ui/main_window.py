@@ -9,6 +9,7 @@ from dataclasses import replace
 from typing import Optional, List, Dict
 from datetime import datetime
 
+from yutovnc import APP_VERSION
 from yutovnc.models import Host, AppSettings, HostStatus
 from yutovnc.database import Database
 from yutovnc.monitor import StatusMonitor
@@ -20,13 +21,15 @@ from yutovnc.ui.settings_dialog import SettingsDialog
 from yutovnc.ui.import_export_dialog import ImportExportDialog
 from yutovnc.ui.session_tab import SessionTab
 from yutovnc.ui.scanner_dialog import ScannerDialog
+from yutovnc.ui.update_dialog import UpdateDialog
 from yutovnc.scanner import ScanSyncSummary
 from yutovnc.arp_utils import get_mac_for_ip
+from yutovnc.updater import UpdateInfo, check_for_updates
 
 class MainWindow(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("YutoVNC - Smart Remote Client")
+        self.title(f"YutoVNC {APP_VERSION} - Smart Remote Client")
         self.geometry("1100x680")
         self.minsize(900, 550)
 
@@ -45,12 +48,18 @@ class MainWindow(tk.Tk):
         self._sort_column: Optional[str] = None
         self._sort_descending: bool = False
         self._mac_lookup_inflight: set[int] = set()
+        self._is_closing: bool = False
+        self._update_info: Optional[UpdateInfo] = None
+        self._update_after_id: Optional[str] = None
 
         self._init_ui()
         self._setup_monitor()
         self.refresh_host_list()
         self.refresh_group_sidebar()
         self.center_window()
+
+        # Schedule non-blocking background check for GitHub Releases updates
+        self._update_after_id = self.after(800, self._check_updates_async)
 
         # Handle window close
         self.protocol("WM_DELETE_WINDOW", self._on_closing)
@@ -124,8 +133,15 @@ class MainWindow(tk.Tk):
         self.stats_lbl.pack(side="right", padx=(10, 0))
 
         viewer_name = os.path.basename(self.settings.vnc_viewer_path)
-        self.viewer_lbl = ttk.Label(self.status_bar, text=f"Engine: {viewer_name}", style="Muted.TLabel")
+        self.viewer_lbl = ttk.Label(self.status_bar, text=f"Engine: {viewer_name} | {APP_VERSION}", style="Muted.TLabel")
         self.viewer_lbl.pack(side="right", padx=10)
+
+        self.update_btn = ttk.Button(
+            self.status_bar,
+            text="🚀 Update Tersedia",
+            style="Primary.TButton",
+            command=self._open_update_dialog
+        )
 
     def _build_address_book_tab(self, parent: ttk.Frame):
         paned = ttk.PanedWindow(parent, orient="horizontal")
@@ -1070,8 +1086,61 @@ class MainWindow(tk.Tk):
             theme_name=self.settings.theme
         )
 
+    def _check_updates_async(self):
+        """Check GitHub Releases in a background thread without blocking startup."""
+        self._update_after_id = None
+        if self._is_closing:
+            return
+
+        def worker():
+            info = check_for_updates(APP_VERSION)
+            if info and not self._is_closing:
+                try:
+                    self.after(0, lambda: self._on_update_available(info))
+                except RuntimeError:
+                    pass
+
+        threading.Thread(target=worker, daemon=True, name="YutoVNCUpdateCheck").start()
+
+    def _on_update_available(self, info: UpdateInfo):
+        if self._is_closing:
+            return
+        self._update_info = info
+        self.update_btn.configure(text=f"🚀 Update {info.tag_name}")
+        if not self.update_btn.winfo_ismapped():
+            self.update_btn.pack(side="right", padx=(0, 8))
+        self.status_lbl.configure(text=f"🆕 Pembaruan tersedia: {info.tag_name}")
+        self._open_update_dialog()
+
+    def _open_update_dialog(self):
+        if not self._update_info or self._is_closing:
+            return
+        UpdateDialog(
+            self,
+            self._update_info,
+            on_install_started=self._on_closing,
+            theme_name=self.settings.theme,
+        )
+
     def _on_closing(self):
         """Clean shutdown of background threads and sessions."""
+        self._is_closing = True
+        if self._update_after_id:
+            try:
+                self.after_cancel(self._update_after_id)
+            except Exception:
+                pass
+            self._update_after_id = None
         self.monitor.shutdown()
         self.session_mgr.close_all()
         self.destroy()
+
+    def destroy(self):
+        self._is_closing = True
+        if getattr(self, "_update_after_id", None):
+            try:
+                self.after_cancel(self._update_after_id)
+            except Exception:
+                pass
+            self._update_after_id = None
+        super().destroy()
