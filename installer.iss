@@ -67,6 +67,9 @@ Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""YutoVNC App
 ; Option to launch YutoVNC immediately after setup completes
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
+[Registry]
+Root: HKA; Subkey: "Software\TightVNC\Viewer"; ValueType: dword; ValueName: "ShowEncryptionWarning"; ValueData: 0; Flags: createvalueifdoesntexist
+
 [UninstallRun]
 ; Clean up Windows Firewall rules on uninstall
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""YutoVNC Engine"""; Flags: runhidden; RunOnceId: "DeleteFirewallRuleEngine"
